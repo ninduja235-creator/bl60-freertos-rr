@@ -29,6 +29,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+
 /* Defining MPU_WRAPPERS_INCLUDED_FROM_API_FILE prevents task.h from redefining
 all the API functions to use the MPU wrappers.  That should only be done when
 task.h is included from an application file. */
@@ -36,9 +37,21 @@ task.h is included from an application file. */
 
 /* FreeRTOS includes. */
 #include "FreeRTOS.h"
+#include "list.h"
 #include "task.h"
 #include "timers.h"
 #include "stack_macros.h"
+
+#ifndef configRR_DEFAULT_QUANTUM_TICKS
+#define configRR_DEFAULT_QUANTUM_TICKS 5
+#endif
+#ifndef configRR_GROUP_PRIORITY
+#define configRR_GROUP_PRIORITY 2
+#endif
+
+void vTaskSetQuantum( TaskHandle_t xTask, uint16_t usTicks );
+static void (* volatile pxUseQuantumApi)( TaskHandle_t, uint16_t ) = vTaskSetQuantum;
+
 
 /* Lint e9021, e961 and e750 are suppressed as a MISRA exception justified
 because the MPU ports require MPU_WRAPPERS_INCLUDED_FROM_API_FILE to be defined
@@ -325,6 +338,10 @@ typedef struct tskTaskControlBlock 			/* The old naming convention is used to pr
 	#if( configUSE_POSIX_ERRNO == 1 )
 		int iTaskErrno;
 	#endif
+	    /* ---- Custom RR quantum (per-task) ---- */
+    uint16_t usQuantumReload;     /* configured quantum in ticks */
+    uint16_t usQuantumRemaining;  /* ticks left in current slice */
+
 
 } tskTCB;
 
@@ -941,6 +958,10 @@ UBaseType_t x;
 	vListInitialiseItem( &( pxNewTCB->xStateListItem ) );
 	vListInitialiseItem( &( pxNewTCB->xEventListItem ) );
 
+	/* ---- Custom RR quantum init (per-task) ---- */
+	pxNewTCB->usQuantumReload    = ( uint16_t ) configRR_DEFAULT_QUANTUM_TICKS;
+	pxNewTCB->usQuantumRemaining = pxNewTCB->usQuantumReload;
+
 	/* Set the pxNewTCB as a link back from the ListItem_t.  This is so we can get
 	back to	the containing TCB from a generic item in a list. */
 	listSET_LIST_ITEM_OWNER( &( pxNewTCB->xStateListItem ), pxNewTCB );
@@ -1149,6 +1170,7 @@ static void prvAddNewTaskToReadyList( TCB_t *pxNewTCB )
 		{
 			mtCOVERAGE_TEST_MARKER();
 		}
+		
 	}
 	else
 	{
@@ -1156,6 +1178,22 @@ static void prvAddNewTaskToReadyList( TCB_t *pxNewTCB )
 	}
 }
 /*-----------------------------------------------------------*/
+void vTaskSetQuantum( TaskHandle_t xTask, uint16_t usTicks )
+{
+    TCB_t *pxTCB = prvGetTCBFromHandle( xTask );
+
+    if( usTicks == 0U )
+    {
+        usTicks = ( uint16_t ) configRR_DEFAULT_QUANTUM_TICKS;
+    }
+
+    taskENTER_CRITICAL();
+    {
+        pxTCB->usQuantumReload    = usTicks;
+        pxTCB->usQuantumRemaining = usTicks;
+    }
+    taskEXIT_CRITICAL();
+}
 
 #if ( INCLUDE_vTaskDelete == 1 )
 
@@ -2889,6 +2927,7 @@ uint32_t tmp;
 					#endif /* configUSE_PREEMPTION */
 				}
 			}
+
 		}
 
 		/* Tasks of equal priority to the currently running task will share
@@ -2934,7 +2973,28 @@ uint32_t tmp;
 			}
 		}
 		#endif /* configUSE_PREEMPTION */
+		 if( pxCurrentTCB->uxPriority == ( UBaseType_t ) configRR_GROUP_PRIORITY )
+    {
+        if( pxCurrentTCB->usQuantumRemaining > 0U )
+        {
+            pxCurrentTCB->usQuantumRemaining--;
+        }
+
+        if( pxCurrentTCB->usQuantumRemaining == 0U )
+        {
+            pxCurrentTCB->usQuantumRemaining = pxCurrentTCB->usQuantumReload;
+
+            if( listCURRENT_LIST_LENGTH( &( pxReadyTasksLists[ pxCurrentTCB->uxPriority ] ) ) > ( UBaseType_t ) 1U )
+				{
+					( void ) uxListRemove( &( pxCurrentTCB->xStateListItem ) );
+					vListInsertEnd( &( pxReadyTasksLists[ pxCurrentTCB->uxPriority ] ),
+									&( pxCurrentTCB->xStateListItem ) );
+					xSwitchRequired = pdTRUE;
+				}
+        }
+    }
 	}
+	
 	else
 	{
 		++xPendedTicks;
@@ -2947,6 +3007,7 @@ uint32_t tmp;
 		}
 		#endif
 	}
+	
 
 	return xSwitchRequired;
 }
@@ -5360,6 +5421,29 @@ const TickType_t xConstTickCount = xTickCount;
 		( void ) xCanBlockIndefinitely;
 	}
 	#endif /* INCLUDE_vTaskSuspend */
+	__attribute__ ((used))
+	void vTaskSetQuantum( TaskHandle_t xTask, uint16_t usTicks )
+	{
+		TCB_t *pxTCB;
+
+		if( xTask == NULL )
+		{
+			return;
+		}
+
+		if( usTicks == 0U )
+		{
+			usTicks = 1U;
+		}
+
+		pxTCB = ( TCB_t * ) xTask;
+
+		taskENTER_CRITICAL();
+		pxTCB->usQuantumReload    = usTicks;
+		pxTCB->usQuantumRemaining = usTicks;
+		taskEXIT_CRITICAL();
+	}
+
 }
 
 /* Code below here allows additional code to be inserted into this source file,

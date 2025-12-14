@@ -30,6 +30,12 @@ COMPONENT_BUILD_DIR := $(abspath .)
 include $(BL60X_SDK_PATH)/make_scripts_riscv/common.mk
 include $(PROJECT_PATH)/proj_config.mk
 
+OS_OPEN_MAX := $(shell ulimit -n)
+#ifeq ($(shell [ $(OS_OPEN_MAX) -lt 1024 ] && echo 1 || echo 0),1)
+#$(error *** Too many open files. Stop.)
+#endif
+
+
 # Some of the following defaults may be overriden by the component's bouffalo.mk makefile,
 # during the next step:
 

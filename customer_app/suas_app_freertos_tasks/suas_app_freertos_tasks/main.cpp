@@ -1,139 +1,138 @@
 extern "C" {
-// FreeRTOS includes
 #include <FreeRTOS.h>
 #include <task.h>
-
-// Standard input/output
+#include <timers.h>
 #include <stdio.h>
+
+#include "bl_wdt.h"
+#include "bl_gpio.h"     // PineCone GPIO API (BL602 SDK)
+
+void vInitializeBL602(void);
 }
 
-#include <etl/string.h>
+/* ---------- Static allocation hooks (Idle + Timer) ---------- */
+extern "C" {
 
-// Stack size defintion
-constexpr uint8_t STACK_SIZE = 128;
+/* Idle task memory */
+static StaticTask_t idleTCB;
+static StackType_t  idleStack[configMINIMAL_STACK_SIZE];
 
-/* First task: define counter that shows its value every seconds and
- * increments
- */
-void task_one([[gnu::unused]] void *pvParameters) {
-  uint16_t i = 0;
-  while (1) {
-    // Increase i
-    i++;
-
-    // Print current number of loops
-    printf("%s: looped %d times\r\n", __func__, i);
-
-    // Wait one second
-    vTaskDelay(pdMS_TO_TICKS(1000));
-  }
-
-  // Delete task (this will never be called but should be stated nevertheless)
-  vTaskDelete(nullptr);
+void vApplicationGetIdleTaskMemory( StaticTask_t **ppxIdleTaskTCBBuffer,
+                                    StackType_t  **ppxIdleTaskStackBuffer,
+                                    uint32_t     *pulIdleTaskStackSize )
+{
+    *ppxIdleTaskTCBBuffer   = &idleTCB;
+    *ppxIdleTaskStackBuffer = idleStack;
+    *pulIdleTaskStackSize   = configMINIMAL_STACK_SIZE;
 }
 
-/* Second task: prints the handed over number every five seconds */
-void task_two(void *pvParameters) {
-  // Receive number from parameters (void pointer!)
-  auto number = reinterpret_cast<uintptr_t>(pvParameters);
+/* Timer task memory */
+#if ( configUSE_TIMERS == 1 )
+static StaticTask_t timerTCB;
+static StackType_t  timerStack[configTIMER_TASK_STACK_DEPTH];
 
-  while (1) {
-    // Print handed over number
-    printf("%s: received number %d\r\n", __func__, number);
+void vApplicationGetTimerTaskMemory( StaticTask_t **ppxTimerTaskTCBBuffer,
+                                     StackType_t  **ppxTimerTaskStackBuffer,
+                                     uint32_t     *pulTimerTaskStackSize )
+{
+    *ppxTimerTaskTCBBuffer   = &timerTCB;
+    *ppxTimerTaskStackBuffer = timerStack;
+    *pulTimerTaskStackSize   = configTIMER_TASK_STACK_DEPTH;
+}
+#endif
 
-    // Wait 5 seconds
-    vTaskDelay(pdMS_TO_TICKS(5000));
-  }
+} // extern "C"
 
-  // Delete task
-  vTaskDelete(nullptr);
+/* ---------- Hooks ---------- */
+extern "C" void vApplicationMallocFailedHook(void)
+{
+    printf("\n[HOOK] MALLOC FAILED\n");
+    taskDISABLE_INTERRUPTS();
+    for(;;) {}
 }
 
-/* Third task function one: increases number stored in the task */
-void task_three_function_one(void) {
-  // Get number, increase it and store it again
-  auto number = reinterpret_cast<uintptr_t>(pvTaskGetThreadLocalStoragePointer(
-      /* Task (this task -> NULL ) */ nullptr,
-      /* Local storage index */ 0));
-
-  number++;
-
-  vTaskSetThreadLocalStoragePointer(
-      /* Task */ nullptr,
-      /* Local storage index */ 0,
-      /* value to be stored */
-      reinterpret_cast<void *>(static_cast<uintptr_t>(number)));
+extern "C" void vApplicationStackOverflowHook(TaskHandle_t, char *pcTaskName)
+{
+    printf("\n[HOOK] STACK OVERFLOW: %s\n", pcTaskName ? pcTaskName : "NULL");
+    taskDISABLE_INTERRUPTS();
+    for(;;) {}
 }
 
-/* Third task function two: prints number stored in the task */
-void task_three_function_two(void) {
-  auto number = reinterpret_cast<uintptr_t>(
-      pvTaskGetThreadLocalStoragePointer(nullptr, 0));
-  printf("%s: current number value: %d\r\n", __func__, number);
+/* Optional extended assert for your own code (configASSERT_EXT) */
+extern "C" void vAssertCalledExt(const char *file, int line)
+{
+    printf("\n[ASSERT_EXT] %s:%d\n", file ? file : "NULL", line);
+    taskDISABLE_INTERRUPTS();
+    for(;;) {}
 }
 
-/* Third task: calls two other functions sharing a variable ten times, then
- * deletes itself and task two */
-void task_three(void *pvParameters) {
-  // Receive handle for task three from parameters
-  auto second_task = static_cast<TaskHandle_t>(pvParameters);
-
-  // Create number
-  uint8_t number = 0;
-
-  // Store number
-  vTaskSetThreadLocalStoragePointer(
-      /* Task handle (this task -> NULL) */ nullptr,
-      /* Local storage index */ 0,
-      /* Data */ reinterpret_cast<void *>(static_cast<uintptr_t>(number)));
-
-  // Call both functions
-  for (auto i = 0; i < 10; i++) {
-    task_three_function_one();
-    task_three_function_two();
-
-    // Wait 3 seconds
-    vTaskDelay(pdMS_TO_TICKS(3000));
-  }
-
-  // Delete task two
-  printf("Deleting task two\r\n");
-  vTaskDelete(second_task);
-
-  // Deletes itself
-  printf("Deleting task three\r\n");
-  vTaskDelete(nullptr);
+extern "C" void vApplicationIdleHook(void)
+{
+    bl_wdt_feed();
 }
 
-/* Main function - entry point */
-extern "C" void bfl_main(void) {
-  // Initialize system
-  vInitializeBL602();
+/* ---------- Tasks ---------- */
+static void HeartbeatTask(void*)
+{
+    // UART-based heartbeat (may fail if UART/log backend breaks after scheduler start)
+    printf("[HB] task started!\n");
+    TickType_t last = xTaskGetTickCount();
+    for (;;)
+    {
+        bl_wdt_feed();
+        printf("[HB] tick=%lu\n", (unsigned long)xTaskGetTickCount());
+        vTaskDelayUntil(&last, pdMS_TO_TICKS(1000));
+    }
+}
 
-  /* Set up three tasks in total */
-  xTaskCreate(
-      task_one, /* function implementing the task */
-      etl::string_view("first task").data(), /* human readable task name */
-      STACK_SIZE,                            /* maximum stack depth */
-      nullptr, /* parameters handed over -> no parameters*/
-      10,      /* task priority */
-      nullptr  /* task handle (can be used to access the task later or null) */
-  );
+static void LedTask(void*)
+{
+    const uint8_t pin = 11;
 
-  TaskHandle_t second_task_handle;
-  xTaskCreate(
-      task_two, /* function implementing the task */
-      etl::string_view("second task").data(), /* human readable task name */
-      STACK_SIZE,                             /* stack depth */
-      reinterpret_cast<void *>(42), /* parameter handed over -> number, must be
-                     casted to void pointer */
-      10,                           /* task priority */
-      &second_task_handle           /* task handle */
-  );
+    // Configure pin as output
+    bl_gpio_enable_output(pin, 0, 0);
 
-  xTaskCreate(task_three, etl::string_view("third task").data(), STACK_SIZE,
-              static_cast<void *>(second_task_handle), 10, nullptr);
+    // PineCone LED is often active-low. Start OFF.
+    uint8_t level = 1;
+    bl_gpio_output_set(pin, level);
 
-  // Start task scheduler -> starts tasks
-  vTaskStartScheduler();
+    TickType_t last = xTaskGetTickCount();
+    for (;;)
+    {
+        level = (level == 0) ? 1 : 0;
+        bl_gpio_output_set(pin, level);
+
+        vTaskDelayUntil(&last, pdMS_TO_TICKS(500));
+    }
+}
+
+
+/* ---------- Entry ---------- */
+extern "C" void bfl_main(void)
+{
+    vInitializeBL602();
+
+    printf("[DBG] calling bl_wdt_disable...\n");
+    bl_wdt_disable();
+    printf("[DBG] returned from bl_wdt_disable\n");
+
+    bl_wdt_init(8000);
+    bl_wdt_feed();
+    printf("[DBG] wdt init+feed done\n");
+
+    printf("=== SCHEDULER SANITY ===\n");
+
+    BaseType_t ok;
+
+    ok = xTaskCreate(LedTask, "led", 256, nullptr, 1, nullptr);
+    printf("led create=%ld\n", (long)ok);
+
+    ok = xTaskCreate(HeartbeatTask, "hb", 512, nullptr, 1, nullptr);
+    printf("hb create=%ld\n", (long)ok);
+
+    printf("before vTaskStartScheduler\n");
+    vTaskStartScheduler();
+
+    printf("ERROR: scheduler returned\n");
+    for(;;) {}
 }

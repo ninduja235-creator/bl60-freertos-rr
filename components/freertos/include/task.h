@@ -25,6 +25,10 @@
  * 1 tab == 4 spaces!
  */
 
+#ifdef __cplusplus
+
+
+#endif
 
 #ifndef INC_TASK_H
 #define INC_TASK_H
@@ -38,6 +42,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+
 
 /*-----------------------------------------------------------
  * MACROS AND DEFINITIONS
@@ -66,8 +71,11 @@ extern "C" {
  * \defgroup TaskHandle_t TaskHandle_t
  * \ingroup Tasks
  */
+
+
 struct tskTaskControlBlock; /* The old naming convention is used to prevent breaking kernel aware debuggers. */
 typedef struct tskTaskControlBlock* TaskHandle_t;
+
 
 /*
  * Defines the prototype to which the application task hook function must
@@ -704,6 +712,7 @@ void vTaskAllocateMPURegions( TaskHandle_t xTask, const MemoryRegion_t * const p
  * \ingroup Tasks
  */
 void vTaskDelete( TaskHandle_t xTaskToDelete ) PRIVILEGED_FUNCTION;
+
 
 /*-----------------------------------------------------------
  * TASK CONTROL API
@@ -2540,6 +2549,3 @@ void vTaskInternalSetTimeOutState( TimeOut_t * const pxTimeOut ) PRIVILEGED_FUNC
 }
 #endif
 #endif /* INC_TASK_H */
-
-
-
